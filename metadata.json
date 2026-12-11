@@ -1,0 +1,6 @@
+{
+  "name": "Smart Energy Monitoring & Management System",
+  "description": "Industrial IoT energy monitoring and load control platform by SMART SYSTEMS for ESP32 and HLW8110 hardware via HTTP REST and MQTT.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
