@@ -38,6 +38,8 @@ interface DeviceManagementPageProps {
   demoScenario: DemoFaultScenario;
   onSelectDemoScenario: (scenario: DemoFaultScenario) => void;
   onExecuteRelay: (targetState: boolean) => Promise<RelayCommandRecord>;
+  relayControlBlocked?: boolean;
+  relayControlBlockedReason?: string | null;
 }
 
 const TEST_SCENARIOS: Array<{
@@ -98,6 +100,8 @@ export function DeviceManagementPage({
   demoScenario,
   onSelectDemoScenario,
   onExecuteRelay,
+  relayControlBlocked = false,
+  relayControlBlockedReason = null,
 }: DeviceManagementPageProps) {
   const [passwordInput, setPasswordInput] = useState('');
   const [authMessage, setAuthMessage] = useState<string | null>(null);
@@ -186,6 +190,22 @@ export function DeviceManagementPage({
               <dt className="text-[#64748B] dark:text-slate-400">Last Successful Response</dt>
               <dd className="font-mono text-[#172554] tabular-nums dark:text-slate-100">
                 {lastUpdatedAt ? new Date(lastUpdatedAt).toLocaleTimeString() : 'Never'}
+              </dd>
+            </div>
+            <div className="flex justify-between gap-2 border-b border-slate-200/40 pb-2 dark:border-slate-800/60">
+              <dt className="text-[#64748B] dark:text-slate-400">Device Online (MQTT LWT)</dt>
+              <dd className="font-medium text-[#172554] dark:text-slate-100">
+                {mode === 'demo'
+                  ? 'Simulated'
+                  : settings.communicationProtocol === 'mqtt'
+                    ? connectionSummary.deviceOnline === true
+                      ? 'Online'
+                      : connectionSummary.deviceOnline === false
+                        ? 'Offline (LWT)'
+                        : 'Unknown (no status yet)'
+                    : connectionSummary.isLiveTelemetryValid
+                      ? 'Online'
+                      : 'Offline'}
               </dd>
             </div>
             <div className="flex justify-between gap-2 border-b border-slate-200/40 pb-2 dark:border-slate-800/60">
@@ -398,7 +418,7 @@ export function DeviceManagementPage({
               </dd>
             </div>
             <div className="flex justify-between gap-2 border-b border-slate-200/40 pb-2 dark:border-slate-800/60">
-              <dt className="text-[#64748B] dark:text-slate-400">Firmware-Reported Output</dt>
+              <dt className="text-[#64748B] dark:text-slate-400">Relay Software Output</dt>
               <dd className="font-mono font-semibold text-[#172554] dark:text-slate-100">
                 {connectionSummary.isLiveTelemetryValid && current
                   ? current.relay
@@ -487,9 +507,12 @@ export function DeviceManagementPage({
                 </span>
               </div>
               <div className="mt-2 space-y-1 font-mono text-[11px] text-[#64748B] dark:text-slate-400">
+                <div>Device ID: {topics.deviceId || '—'}</div>
                 <div>Telemetry Sub: {topics.telemetry}</div>
-                <div>Relay Cmd Pub: {topics.relayCommand}</div>
+                <div>Command Pub: {topics.command}</div>
+                <div>Command Ack Sub: {topics.commandAck}</div>
                 <div>Relay State Sub: {topics.relayState}</div>
+                <div>Availability Sub: {topics.status}</div>
               </div>
             </div>
           </div>
@@ -555,14 +578,16 @@ export function DeviceManagementPage({
             <button
               type="button"
               onClick={() => handleRelayTest(true)}
-              className="rounded-xl border border-slate-200/80 bg-white/85 px-3.5 py-2 text-xs font-medium text-[#172554] transition-colors hover:bg-[#EFF6FF] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              disabled={relayControlBlocked}
+              className="rounded-xl border border-slate-200/80 bg-white/85 px-3.5 py-2 text-xs font-medium text-[#172554] transition-colors hover:bg-[#EFF6FF] disabled:opacity-50 disabled:cursor-not-allowed dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
             >
               Test Relay ON Verification
             </button>
             <button
               type="button"
               onClick={() => handleRelayTest(false)}
-              className="rounded-xl border border-slate-200/80 bg-white/85 px-3.5 py-2 text-xs font-medium text-[#172554] transition-colors hover:bg-[#EFF6FF] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              disabled={relayControlBlocked}
+              className="rounded-xl border border-slate-200/80 bg-white/85 px-3.5 py-2 text-xs font-medium text-[#172554] transition-colors hover:bg-[#EFF6FF] disabled:opacity-50 disabled:cursor-not-allowed dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
             >
               Test Relay OFF Verification
             </button>
@@ -573,6 +598,12 @@ export function DeviceManagementPage({
             </span>
           )}
         </div>
+        {relayControlBlocked && (
+          <div className="mt-3 rounded-xl border border-amber-200/80 bg-amber-50/80 px-3.5 py-2.5 text-xs text-[#B45309] dark:border-amber-900/60 dark:bg-amber-950/35 dark:text-amber-200">
+            {relayControlBlockedReason ??
+              'Relay test commands are disabled while connected to a public MQTT broker.'}
+          </div>
+        )}
       </section>
     </div>
   );

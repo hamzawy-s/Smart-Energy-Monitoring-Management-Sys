@@ -159,7 +159,7 @@ export function HardwareArchitecturePage({
                 2. Network Layer: HTTP REST (:80) + Modular MQTT Broker
               </div>
               <p className="mt-1">
-                The existing ESP32 firmware exposes HTTP REST endpoints (<code className="font-mono">/api/status</code>, <code className="font-mono">/relay</code>, <code className="font-mono">/reset-energy</code>) preserved for local monitoring and troubleshooting. The modular MQTT adapter subscribes to structured JSON telemetry and publishes relay commands with feedback verification when MQTT firmware is deployed.
+                Firmware MQTT uses TLS for outbound device connections, while this dashboard uses WSS to the same broker. HTTP endpoints (<code className="font-mono">/api/status</code>, <code className="font-mono">/relay</code>, <code className="font-mono">/reset-energy</code>) remain available for trusted local diagnostics and are not used by the cloud transport.
               </p>
             </div>
           </div>
@@ -192,7 +192,7 @@ export function HardwareArchitecturePage({
                 <span>Relay Command Subscription</span>
               </div>
               <div className="mt-1 font-mono text-[11px] text-[#64748B] dark:text-slate-400">
-                Topic: {topics.relayCommand}
+        Topic: {topics.command}
               </div>
               <div className="mt-1 font-mono text-[11px] text-[#64748B]">
                 Payload: {`{"state":"ON","relay":true}`} or {`{"state":"OFF","relay":false}`}

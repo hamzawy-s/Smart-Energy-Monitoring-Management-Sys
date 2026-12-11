@@ -1,5 +1,7 @@
 import type { AlarmSeverity, AlarmThresholdConfig, DashboardAlert } from '../types/alarms';
 import type {
+  Esp32AvailabilityMessage,
+  Esp32CommandAck,
   Esp32RelayResponse,
   Esp32ResetEnergyResponse,
   Esp32StatusResponse,
@@ -20,13 +22,15 @@ export function isFiniteNumber(value: unknown): value is number {
 }
 
 /**
- * Validates that an incoming JSON object strictly adheres to the ESP32 /api/status contract.
+ * Validates the common required measurement fields used by REST and MQTT telemetry.
  */
 export function parseEsp32Status(raw: unknown): Esp32StatusResponse | null {
   if (!raw || typeof raw !== 'object') {
     return null;
   }
   const obj = raw as Record<string, unknown>;
+  if (obj.message_type !== undefined && obj.message_type !== 'telemetry') return null;
+  if (obj.device_id !== undefined && obj.device_id !== DEFAULT_DEVICE_ID) return null;
   const boolFields = ['linked', 'mains_on', 'relay', 'ai_ready'] as const;
   const numFields = [
     'voltage',
@@ -90,6 +94,67 @@ export function parseEsp32ResetEnergyResponse(raw: unknown): Esp32ResetEnergyRes
     return null;
   }
   return { status: obj.status };
+}
+
+function relayFlagFromState(raw: unknown): boolean | null {
+  if (raw === 'ON' || raw === 'on') return true;
+  if (raw === 'OFF' || raw === 'off') return false;
+  return null;
+}
+
+/**
+ * Parses the firmware MQTT `<prefix>/relay/state` payload.
+ * The firmware publishes a `relay_state` string ("ON"/"OFF"); legacy boolean `relay` is accepted too.
+ */
+export function parseEsp32RelayState(raw: unknown): boolean | null {
+  if (!raw || typeof raw !== 'object') {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  if (obj.device_id !== undefined && obj.device_id !== DEFAULT_DEVICE_ID) return null;
+  if (typeof obj.relay === 'boolean') {
+    return obj.relay;
+  }
+  return relayFlagFromState(obj.relay_state);
+}
+
+/** Parses the firmware MQTT `<prefix>/command/ack` payload. */
+export function parseEsp32CommandAck(raw: unknown): Esp32CommandAck | null {
+  if (!raw || typeof raw !== 'object') {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  if (obj.device_id !== undefined && obj.device_id !== DEFAULT_DEVICE_ID) return null;
+  if (typeof obj.accepted !== 'boolean') {
+    return null;
+  }
+  return {
+    device_id: typeof obj.device_id === 'string' ? obj.device_id : undefined,
+    command: typeof obj.command === 'string' ? obj.command : undefined,
+    command_id: typeof obj.command_id === 'string' ? obj.command_id : undefined,
+    accepted: obj.accepted,
+    relay_state: relayFlagFromState(obj.relay_state),
+    state_source: typeof obj.state_source === 'string' ? obj.state_source : undefined,
+    reason: typeof obj.reason === 'string' ? obj.reason : undefined,
+    timestamp_ms: typeof obj.timestamp_ms === 'number' ? obj.timestamp_ms : undefined,
+  };
+}
+
+/** Parses the firmware MQTT `<prefix>/status` online/LWT payload. */
+export function parseEsp32Availability(raw: unknown): Esp32AvailabilityMessage | null {
+  if (!raw || typeof raw !== 'object') {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  if (obj.device_id !== undefined && obj.device_id !== DEFAULT_DEVICE_ID) return null;
+  if (obj.status !== 'online' && obj.status !== 'offline') {
+    return null;
+  }
+  return {
+    device_id: typeof obj.device_id === 'string' ? obj.device_id : undefined,
+    status: obj.status,
+    timestamp_ms: typeof obj.timestamp_ms === 'number' ? obj.timestamp_ms : undefined,
+  };
 }
 
 export function formatMetric(
@@ -436,15 +501,40 @@ export function normalizeEsp32BaseUrl(rawUrl: string): string {
   return `http://${trimmed}`;
 }
 
+export const DEFAULT_MQTT_TOPIC_PREFIX = 'uge/smart-energy/esp32-hlw8110-185e64';
+export const DEFAULT_DEVICE_ID = 'esp32-hlw8110-185e64';
+
+/**
+ * Builds the firmware <-> dashboard topic map. Must stay identical to the
+ * MQTT_TOPIC_* constants in the ESP32 firmware (prefix + fixed suffixes).
+ */
 export function buildMqttTopics(prefix: string) {
-  const clean = prefix.trim().replace(/^\/+|\/+$/g, '') || 'smartsystems/esp32';
+  const clean = prefix.trim().replace(/^\/+|\/+$/g, '') || DEFAULT_MQTT_TOPIC_PREFIX;
+  const deviceId = clean.split('/').filter(Boolean).pop() ?? '';
   return {
+    deviceId,
     telemetry: `${clean}/telemetry`,
-    relayCommand: `${clean}/relay/set`,
+    status: `${clean}/status`,
     relayState: `${clean}/relay/state`,
-    resetEnergy: `${clean}/energy/reset`,
-    availability: `${clean}/status`,
+    command: `${clean}/command`,
+    commandAck: `${clean}/command/ack`,
+    events: `${clean}/events`,
   };
+}
+
+/** Blocks the explicitly shared EMQX development broker from relay actuation. */
+export function isPublicBrokerUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
+      return false;
+    }
+    return parsed.hostname.toLowerCase() === 'broker.emqx.io';
+  } catch {
+    return false;
+  }
 }
 
 export function isPrivateOrLocalHostname(hostname: string): boolean {

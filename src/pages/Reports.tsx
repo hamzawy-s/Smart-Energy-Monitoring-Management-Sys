@@ -56,7 +56,7 @@ export function ReportsPage({ history, alerts, settings }: ReportsPageProps) {
                 Energy Telemetry &amp; Cost Reports
               </h2>
               <p className="text-xs text-[#64748B] dark:text-slate-400">
-                Generated strictly from valid collected measurements persisted in browser and server storage.
+                Generated from valid measurements stored in this browser.
               </p>
             </div>
           </div>

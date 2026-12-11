@@ -1,12 +1,21 @@
 import mqtt, { type MqttClient } from 'mqtt';
 import type { ConnectionStatus, DeviceErrorDetail } from '../types/device';
-import type { Esp32StatusResponse } from '../types/telemetry';
-import { buildMqttTopics, parseEsp32Status } from '../utils/telemetryLogic';
+import type { Esp32CommandAck, Esp32StatusResponse } from '../types/telemetry';
+import {
+  buildMqttTopics,
+  parseEsp32Availability,
+  parseEsp32CommandAck,
+  parseEsp32RelayState,
+  parseEsp32Status,
+} from '../utils/telemetryLogic';
 
 export interface MqttAdapterConfig {
   brokerUrl: string;
   clientId: string;
   topicPrefix: string;
+  deviceId?: string;
+  username?: string;
+  password?: string;
   autoReconnect: boolean;
   reconnectPeriodMs: number;
 }
@@ -15,18 +24,24 @@ export interface MqttAdapterCallbacks {
   onStatusChange: (status: ConnectionStatus, error: DeviceErrorDetail | null) => void;
   onTelemetry: (status: Esp32StatusResponse, receivedAt: number) => void;
   onRelayStateFeedback: (relay: boolean, receivedAt: number) => void;
+  onAvailability?: (online: boolean, receivedAt: number) => void;
+  onCommandAck?: (ack: Esp32CommandAck, receivedAt: number) => void;
+  onEvent?: (event: unknown, receivedAt: number) => void;
   onReconnectAttempt: () => void;
+}
+
+interface PendingRelayWaiter {
+  target: boolean;
+  commandId: string;
+  resolve: (verified: boolean) => void;
+  timer: ReturnType<typeof setTimeout>;
 }
 
 export class Esp32MqttAdapter {
   private client: MqttClient | null = null;
   private config: MqttAdapterConfig | null = null;
   private callbacks: MqttAdapterCallbacks | null = null;
-  private pendingRelayResolvers: Array<{
-    target: boolean;
-    resolve: (verified: boolean) => void;
-    timer: ReturnType<typeof setTimeout>;
-  }> = [];
+  private pendingRelayResolvers: PendingRelayWaiter[] = [];
 
   connect(config: MqttAdapterConfig, callbacks: MqttAdapterCallbacks): void {
     this.disconnect();
@@ -39,13 +54,14 @@ export class Esp32MqttAdapter {
       return;
     }
 
-    if (!/^wss?:\/\//i.test(trimmedUrl)) {
+    const localDevelopment = /^ws:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//i.test(trimmedUrl);
+    if (!/^wss:\/\//i.test(trimmedUrl) && !localDevelopment) {
       callbacks.onStatusChange('error', {
         kind: 'mqtt_error',
         message:
-          'Browser MQTT clients require a WebSocket broker URL (ws:// or wss://). Standard TCP mqtt:// brokers require an MQTT-over-WebSocket listener.',
+          'Cloud dashboard MQTT requires a secure WSS broker URL. Standard TCP mqtt:// brokers require a WSS listener.',
         remediation:
-          'Use a WebSocket-enabled broker endpoint such as wss://broker.example.com:8084/mqtt, or use HTTP REST mode for direct ESP32 Port 80 polling.',
+          'Enter the WSS endpoint and path supplied by the broker deployment.',
         timestamp: Date.now(),
       });
       return;
@@ -60,15 +76,29 @@ export class Esp32MqttAdapter {
         clean: true,
         reconnectPeriod: config.autoReconnect ? config.reconnectPeriodMs : 0,
         connectTimeout: 5000,
+        username: config.username?.trim() ? config.username.trim() : undefined,
+        password: config.password ? config.password : undefined,
       });
 
       this.client = client;
 
       client.on('connect', () => {
-        callbacks.onStatusChange('connected', null);
-        client.subscribe([topics.telemetry, topics.relayState, topics.availability], {
-          qos: 1,
-        });
+        client.subscribe(
+          [topics.telemetry, topics.status, topics.relayState, topics.commandAck, topics.events],
+          { qos: 1 },
+          (err, grants) => {
+            if (err || grants?.some((grant) => grant.qos === 128)) {
+              callbacks.onStatusChange('error', {
+                kind: 'mqtt_error',
+                message: 'The broker rejected one or more dashboard topic subscriptions.',
+                remediation: 'Check the dashboard identity topic-level subscribe ACLs.',
+                timestamp: Date.now(),
+              });
+              return;
+            }
+            callbacks.onStatusChange('connected', null);
+          }
+        );
       });
 
       client.on('reconnect', () => {
@@ -83,7 +113,7 @@ export class Esp32MqttAdapter {
       client.on('offline', () => {
         callbacks.onStatusChange('disconnected', {
           kind: 'mqtt_error',
-          message: 'MQTT broker connection went offline.',
+          message: 'MQTT broker connection went offline. Showing the last received values.',
           timestamp: Date.now(),
         });
       });
@@ -111,18 +141,38 @@ export class Esp32MqttAdapter {
           const status = parseEsp32Status(parsedJson);
           if (status) {
             callbacks.onTelemetry(status, now);
-            this.resolvePendingRelay(status.relay);
+            callbacks.onAvailability?.(true, now);
           }
-        } else if (topic === topics.relayState) {
-          if (
-            parsedJson &&
-            typeof parsedJson === 'object' &&
-            typeof (parsedJson as { relay?: unknown }).relay === 'boolean'
-          ) {
-            const relay = (parsedJson as { relay: boolean }).relay;
+          return;
+        }
+
+        if (topic === topics.relayState) {
+          const relay = parseEsp32RelayState(parsedJson);
+          if (relay !== null) {
             callbacks.onRelayStateFeedback(relay, now);
-            this.resolvePendingRelay(relay);
           }
+          return;
+        }
+
+        if (topic === topics.commandAck) {
+          const ack = parseEsp32CommandAck(parsedJson);
+          if (ack) {
+            callbacks.onCommandAck?.(ack, now);
+            this.resolvePendingCommandAck(ack);
+          }
+          return;
+        }
+
+        if (topic === topics.status) {
+          const availability = parseEsp32Availability(parsedJson);
+          if (availability) {
+            callbacks.onAvailability?.(availability.status === 'online', now);
+          }
+          return;
+        }
+
+        if (topic === topics.events) {
+          callbacks.onEvent?.(parsedJson, now);
         }
       });
     } catch (err) {
@@ -134,12 +184,16 @@ export class Esp32MqttAdapter {
     }
   }
 
-  private resolvePendingRelay(reportedRelay: boolean) {
-    const remaining: typeof this.pendingRelayResolvers = [];
+  private resolvePendingCommandAck(ack: Esp32CommandAck) {
+    const remaining: PendingRelayWaiter[] = [];
     for (const waiter of this.pendingRelayResolvers) {
-      if (waiter.target === reportedRelay) {
+      const matchesCommand = ack.command_id === waiter.commandId;
+      const verified =
+        ack.accepted && ack.relay_state !== null && ack.relay_state === waiter.target;
+      const rejected = !ack.accepted && matchesCommand;
+      if (matchesCommand && (verified || rejected)) {
         clearTimeout(waiter.timer);
-        waiter.resolve(true);
+        waiter.resolve(verified);
       } else {
         remaining.push(waiter);
       }
@@ -163,59 +217,62 @@ export class Esp32MqttAdapter {
     }
 
     const topics = buildMqttTopics(this.config.topicPrefix);
+    const commandId = `cmd-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`;
+    // Exact firmware contract: { device_id, command: "ON"|"OFF", command_id? }
+    const issuedAtMs = Date.now();
     const payload = JSON.stringify({
-      state: targetState ? 'ON' : 'OFF',
-      relay: targetState,
+      device_id: this.config.deviceId?.trim() || topics.deviceId,
+      command: targetState ? 'ON' : 'OFF',
+      command_id: commandId,
+      issued_at_ms: issuedAtMs,
+      expires_at_ms: issuedAtMs + 15_000,
     });
 
-    await new Promise<void>((resolve, reject) => {
-      this.client!.publish(topics.relayCommand, payload, { qos: 1 }, (err) => {
-        if (err) reject(err);
-        else resolve();
+    let resolveAck!: (verified: boolean) => void;
+    const ackResult = new Promise<boolean>((resolve) => {
+      resolveAck = resolve;
+    });
+    const timer = setTimeout(() => {
+      this.pendingRelayResolvers = this.pendingRelayResolvers.filter((w) => w.timer !== timer);
+      resolveAck(false);
+    }, timeoutMs);
+    this.pendingRelayResolvers.push({ target: targetState, commandId, resolve: resolveAck, timer });
+
+    const published = await new Promise<DeviceErrorDetail | null>((resolve) => {
+      this.client!.publish(topics.command, payload, { qos: 1 }, (err) => {
+        if (err) {
+          resolve({
+            kind: 'mqtt_error',
+            message: `Failed to publish MQTT relay command: ${String(err)}`,
+            timestamp: Date.now(),
+          });
+        } else {
+          resolve(null);
+        }
       });
-    }).catch((err) => {
-      return {
-        ok: false,
-        error: {
-          kind: 'mqtt_error',
-          message: `Failed to publish MQTT relay command: ${String(err)}`,
-          timestamp: Date.now(),
-        },
-      };
     });
 
-    // Wait for firmware relay state feedback on relay/state or telemetry
-    const verified = await new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => {
-        this.pendingRelayResolvers = this.pendingRelayResolvers.filter(
-          (w) => w.timer !== timer
-        );
-        resolve(false);
-      }, timeoutMs);
-      this.pendingRelayResolvers.push({ target: targetState, resolve, timer });
-    });
+    if (published) {
+      clearTimeout(timer);
+      this.pendingRelayResolvers = this.pendingRelayResolvers.filter((w) => w.timer !== timer);
+      return { ok: false, error: published };
+    }
+
+    // Only a matching command/ack may confirm the requested software output state.
+    const verified = await ackResult;
 
     if (!verified) {
       return {
         ok: false,
         error: {
           kind: 'unconfirmed',
-          message: `Published MQTT relay ${targetState ? 'ON' : 'OFF'} command, but did not receive confirmed feedback on ${topics.relayState} within ${timeoutMs}ms.`,
+          message: `Published MQTT relay ${targetState ? 'ON' : 'OFF'} to ${topics.command}, but no accepted confirmation arrived on ${topics.commandAck} within ${timeoutMs}ms. The firmware refuses relay ON while RELAY_POLARITY_VERIFIED is false.`,
           timestamp: Date.now(),
         },
       };
     }
 
     return { ok: true, error: null };
-  }
-
-  publishResetEnergy(): boolean {
-    if (!this.client || !this.client.connected || !this.config) {
-      return false;
-    }
-    const topics = buildMqttTopics(this.config.topicPrefix);
-    this.client.publish(topics.resetEnergy, JSON.stringify({ action: 'reset' }), { qos: 1 });
-    return true;
   }
 
   disconnect(): void {

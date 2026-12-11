@@ -11,6 +11,7 @@ import type { Esp32StatusResponse } from '../types/telemetry';
 export interface ConnectionSummary {
   restStatus: ConnectionStatus;
   mqttStatus: ConnectionStatus;
+  deviceOnline: boolean | null;
   hlwStatus: 'linked' | 'unlinked' | 'unavailable';
   activeTransportLabel: string;
   isLiveTelemetryValid: boolean;
@@ -24,14 +25,20 @@ export function useConnectionStatus(params: {
   restError: DeviceErrorDetail | null;
   mqttMeta: MqttConnectionMeta;
   currentTelemetry: Esp32StatusResponse | null;
+  deviceOnline: boolean | null;
+  telemetryStale?: boolean;
 }): ConnectionSummary {
-  const { mode, protocol, restStatus, restError, mqttMeta, currentTelemetry } = params;
+  const { mode, protocol, restStatus, restError, mqttMeta, currentTelemetry, deviceOnline } =
+    params;
+  const telemetryStale = params.telemetryStale ?? false;
 
   return useMemo(() => {
     const activeTransportStatus = protocol === 'rest' ? restStatus : mqttMeta.status;
     const isLiveTelemetryValid =
       (mode === 'demo' ? restStatus === 'connected' : activeTransportStatus === 'connected') &&
-      currentTelemetry !== null;
+      currentTelemetry !== null &&
+      deviceOnline !== false &&
+      !(mode === 'live' && protocol === 'mqtt' && telemetryStale);
 
     let hlwStatus: 'linked' | 'unlinked' | 'unavailable' = 'unavailable';
     if (isLiveTelemetryValid && currentTelemetry) {
@@ -52,10 +59,11 @@ export function useConnectionStatus(params: {
     return {
       restStatus,
       mqttStatus: mqttMeta.status,
+      deviceOnline,
       hlwStatus,
       activeTransportLabel,
       isLiveTelemetryValid,
       lastError,
     };
-  }, [mode, protocol, restStatus, restError, mqttMeta, currentTelemetry]);
+  }, [mode, protocol, restStatus, restError, mqttMeta, currentTelemetry, deviceOnline]);
 }

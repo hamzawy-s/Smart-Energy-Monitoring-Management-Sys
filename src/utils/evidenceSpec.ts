@@ -224,12 +224,12 @@ export const EVIDENCE_DEFINITIONS: EvidenceDefinition[] = [
     title: 'System Communication',
     assignmentTask: 'Task 02',
     description:
-      'Communication stack overview detailing HLW8110 UART (9600 8E1, not Modbus RTU), ESP32 Wi-Fi + Port 80 HTTP REST API endpoints, /api/status JSON structure, and MQTT NOT CONFIGURED status.',
+      'Communication stack showing HLW8110 UART (9600 8E1), ESP32 outbound MQTT/TLS to EMQX, dashboard MQTT/WSS, and local-only HTTP diagnostics.',
     targetPage: 'architecture',
     requiredItems: [
       'ESP32 HLW8110 UART & Wi-Fi HTTP REST architecture',
       'REST API endpoints & JSON response structure',
-      'MQTT status clearly shown as NOT CONFIGURED',
+      'MQTT broker connection status is distinct from ESP32 availability',
       'Explicit statement that Modbus RTU is not implemented',
     ],
   },
@@ -359,9 +359,9 @@ export const MISSING_PHYSICAL_EVIDENCE_ITEMS: MissingEvidenceItem[] = [
     taskRef: 'Task 02',
     requirement: 'Live MQTT Broker Telemetry & Command Exchange',
     currentGap:
-      'Current ESP32 firmware implements HTTP REST on port 80 only; MQTT status accurately remains NOT CONFIGURED.',
+      'MQTT/TLS firmware and WSS dashboard client are implemented, but no production broker has been configured or verified.',
     requiredAction:
-      'Flash MQTT-enabled ESP32 firmware pointing to a WebSocket-capable MQTT broker and configure the ws:// or wss:// broker URL in Settings.',
+      'Provision an authenticated broker, apply device/dashboard ACLs, install its CA and endpoint in local firmware secrets, and verify with hardware.',
   },
   {
     id: 'GAP-05',

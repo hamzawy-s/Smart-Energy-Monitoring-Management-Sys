@@ -223,6 +223,34 @@ export function Header({
               ·
             </span>
             <StatusIndicator
+              label="Device"
+              valueText={
+                mode === 'demo'
+                  ? 'Simulated'
+                  : protocol === 'mqtt'
+                    ? connectionSummary.deviceOnline === true
+                      ? 'Online'
+                      : connectionSummary.deviceOnline === false
+                        ? 'Offline'
+                        : 'Unknown'
+                    : connectionSummary.isLiveTelemetryValid
+                      ? 'Online'
+                      : 'Offline'
+              }
+              tone={
+                (protocol === 'mqtt'
+                  ? connectionSummary.deviceOnline === true
+                  : connectionSummary.isLiveTelemetryValid)
+                  ? 'nominal'
+                  : connectionSummary.deviceOnline === false
+                    ? 'critical'
+                    : 'neutral'
+              }
+            />
+            <span className="hidden text-slate-300 sm:inline dark:text-slate-700" aria-hidden="true">
+              ·
+            </span>
+            <StatusIndicator
               label="HLW8110"
               valueText={
                 connectionSummary.hlwStatus === 'linked'

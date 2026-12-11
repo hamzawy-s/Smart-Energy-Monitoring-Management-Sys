@@ -13,6 +13,8 @@ interface LoadControlPageProps {
   lastRelayCommand: RelayCommandRecord | null;
   relayHistory: RelayCommandRecord[];
   onExecuteRelay: (targetState: boolean) => Promise<RelayCommandRecord>;
+  relayControlBlocked?: boolean;
+  relayControlBlockedReason?: string | null;
 }
 
 export function LoadControlPage({
@@ -23,6 +25,8 @@ export function LoadControlPage({
   lastRelayCommand,
   relayHistory,
   onExecuteRelay,
+  relayControlBlocked = false,
+  relayControlBlockedReason = null,
 }: LoadControlPageProps) {
   const valid = connectionSummary.isLiveTelemetryValid && current !== null && current.linked;
 
@@ -35,6 +39,8 @@ export function LoadControlPage({
         requestedRelayState={requestedRelayState}
         lastRelayCommand={lastRelayCommand}
         onExecuteRelay={onExecuteRelay}
+        relayBlocked={relayControlBlocked}
+        relayBlockedReason={relayControlBlockedReason}
       />
 
       {/* Load Electrical Summary + Physical Circuit Breaker Boundary */}
