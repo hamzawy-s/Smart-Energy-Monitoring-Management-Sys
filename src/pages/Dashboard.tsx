@@ -38,6 +38,8 @@ interface DashboardPageProps {
   requestedRelayState: boolean | null;
   lastRelayCommand: RelayCommandRecord | null;
   onExecuteRelay: (targetState: boolean) => Promise<RelayCommandRecord>;
+  relayControlBlocked?: boolean;
+  relayControlBlockedReason?: string | null;
   onNavigate: (page: AppPageId) => void;
 }
 
@@ -52,6 +54,8 @@ export function DashboardPage({
   requestedRelayState,
   lastRelayCommand,
   onExecuteRelay,
+  relayControlBlocked = false,
+  relayControlBlockedReason = null,
   onNavigate,
 }: DashboardPageProps) {
   const valid = connectionSummary.isLiveTelemetryValid && current !== null && current.linked;
@@ -321,6 +325,8 @@ export function DashboardPage({
         requestedRelayState={requestedRelayState}
         lastRelayCommand={lastRelayCommand}
         onExecuteRelay={onExecuteRelay}
+        relayBlocked={relayControlBlocked}
+        relayBlockedReason={relayControlBlockedReason}
         compact
       />
 

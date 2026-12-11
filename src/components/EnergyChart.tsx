@@ -104,7 +104,7 @@ export function EnergyChart({ samples, bucketMode }: EnergyChartProps) {
             )
           </h3>
           <p className="mt-0.5 text-xs text-[#64748B] dark:text-slate-400">
-            Reconstructed strictly from locally &amp; server-persisted dashboard samples (ESP32 keeps counters in volatile RAM).
+            Reconstructed from samples stored in this browser (ESP32 keeps counters in volatile RAM).
           </p>
         </div>
         <span className="font-mono text-xs font-medium text-[#64748B] dark:text-slate-400">

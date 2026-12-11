@@ -12,6 +12,8 @@ interface LoadControlProps {
   requestedRelayState: boolean | null;
   lastRelayCommand: RelayCommandRecord | null;
   onExecuteRelay: (targetState: boolean) => Promise<RelayCommandRecord>;
+  relayBlocked?: boolean;
+  relayBlockedReason?: string | null;
   compact?: boolean;
 }
 
@@ -22,6 +24,8 @@ export function LoadControlWidget({
   requestedRelayState,
   lastRelayCommand,
   onExecuteRelay,
+  relayBlocked = false,
+  relayBlockedReason = null,
   compact = false,
 }: LoadControlProps) {
   const [confirmTarget, setConfirmTarget] = useState<boolean | null>(null);
@@ -73,10 +77,10 @@ export function LoadControlWidget({
         >
           <button
             type="button"
-            disabled={!available || relayPending}
+            disabled={!available || relayPending || relayBlocked}
             onClick={() => setConfirmTarget(true)}
             aria-pressed={reportedRelay === true}
-            className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-semibold transition-all duration-150 whitespace-nowrap shrink-0 disabled:opacity-50 ${
+            className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-semibold transition-all duration-150 whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed ${
               reportedRelay === true
                 ? 'bg-[#16A34A] text-white shadow-[0_6px_16px_rgba(22,163,74,0.28)]'
                 : 'bg-[#3B82F6] text-white hover:bg-[#2563EB] shadow-[0_4px_12px_rgba(59,130,246,0.2)]'
@@ -88,10 +92,10 @@ export function LoadControlWidget({
 
           <button
             type="button"
-            disabled={!available || relayPending}
+            disabled={!available || relayPending || relayBlocked}
             onClick={() => setConfirmTarget(false)}
             aria-pressed={reportedRelay === false}
-            className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-semibold transition-all duration-150 whitespace-nowrap shrink-0 disabled:opacity-50 ${
+            className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-semibold transition-all duration-150 whitespace-nowrap shrink-0 disabled:opacity-50 disabled:cursor-not-allowed ${
               reportedRelay === false
                 ? 'bg-slate-700 text-white shadow-sm dark:bg-slate-600'
                 : 'bg-white/90 text-[#172554] hover:bg-slate-100 border border-slate-200/80 dark:border-slate-700 dark:bg-slate-900/70 dark:text-slate-200 dark:hover:bg-slate-800'
@@ -102,6 +106,17 @@ export function LoadControlWidget({
           </button>
         </div>
       </div>
+
+      {relayBlocked && (
+        <div
+          role="status"
+          className="mt-4 rounded-xl border border-amber-200/80 bg-amber-50/80 px-3.5 py-2.5 text-xs text-[#B45309] dark:border-amber-900/60 dark:bg-amber-950/35 dark:text-amber-200"
+        >
+          <span className="font-semibold">Relay controls disabled.</span>{' '}
+          {relayBlockedReason ??
+            'Relay commands are not allowed over a public MQTT broker. Use a private broker with ACLs or trusted HTTP REST.'}
+        </div>
+      )}
 
       {/* Three distinct state pillars: Requested, Firmware-Reported, Inferred Load Activity */}
       <div className="mt-5 grid grid-cols-1 divide-y divide-slate-200/60 border-t border-slate-200/50 pt-4 md:grid-cols-3 md:divide-x md:divide-y-0 dark:divide-slate-800/70 dark:border-slate-800/70">
@@ -132,7 +147,7 @@ export function LoadControlWidget({
 
         <div className="py-2 md:px-5 md:py-0">
           <div className="text-xs font-medium text-[#64748B] dark:text-slate-400">
-            Firmware-Reported Relay State
+            Relay Software Output (Firmware-Reported)
           </div>
           <div className="mt-1.5 flex items-center gap-2 font-mono text-sm font-semibold">
             {reportedRelay === null ? (
@@ -140,17 +155,17 @@ export function LoadControlWidget({
             ) : reportedRelay ? (
               <>
                 <CheckCircle2 className="h-4 w-4 text-[#16A34A] dark:text-emerald-400" />
-                <span className="text-[#16A34A] dark:text-emerald-400">ON (GPIO4 HIGH)</span>
+                <span className="text-[#16A34A] dark:text-emerald-400">ON</span>
               </>
             ) : (
               <>
                 <XCircle className="h-4 w-4 text-[#64748B] dark:text-slate-400" />
-                <span className="text-[#64748B] dark:text-slate-300">OFF (GPIO4 LOW)</span>
+                <span className="text-[#64748B] dark:text-slate-300">OFF</span>
               </>
             )}
           </div>
           <div className="mt-1 text-xs text-[#64748B] dark:text-slate-400">
-            Software output state only — no physical contact sensor
+            Software output state only — no physical contact feedback
           </div>
         </div>
 

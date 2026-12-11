@@ -77,14 +77,14 @@ const NODE_SPECS: Record<NodeId, NodeSpec> = {
   },
   transport: {
     id: 'transport',
-    title: 'HTTP REST API & MQTT Communication Layer',
+    title: 'Secure MQTT Cloud & Local HTTP Layer',
     pathGroup: 'Communication Path',
     summary:
-      'Supports the existing ESP32 Port 80 HTTP REST WebServer (/api/status, /relay, /reset-energy) and modular MQTT broker integration (structured JSON telemetry & relay topics).',
+      'ESP32 connects outbound to MQTT over verified TLS; the cloud dashboard uses MQTT over WSS. ESP32 HTTP endpoints remain available only for trusted local diagnostics.',
     specs: [
-      { label: 'HTTP REST (Existing)', value: 'Port 80 · GET /api/status · /relay · /reset-energy' },
-      { label: 'MQTT (Optional)', value: 'JSON telemetry publish + relay/set & relay/state topics' },
-      { label: 'Persistence', value: 'Browser localStorage + Server disk store' },
+      { label: 'MQTT (Cloud)', value: 'TLS device link + WSS dashboard link; scoped telemetry and command topics' },
+      { label: 'HTTP REST (Local)', value: 'Port 80 diagnostics, relay control, and energy reset on trusted LAN' },
+      { label: 'Cloud persistence', value: 'Browser localStorage per browser profile' },
     ],
   },
 };

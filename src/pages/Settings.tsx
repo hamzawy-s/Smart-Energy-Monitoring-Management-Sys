@@ -11,6 +11,9 @@ import { buildCsvReport } from '../utils/telemetryLogic';
 interface SettingsPageProps {
   mode: OperatingMode;
   settings: AppSettings;
+  mqttUsername: string;
+  mqttPassword: string;
+  onUpdateMqttCredentials: (username: string, password: string) => void;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   proxyConfiguredOnServer: boolean;
   proxyIsPrivateLan: boolean;
@@ -32,6 +35,9 @@ interface SettingsPageProps {
 export function SettingsPage({
   mode,
   settings,
+  mqttUsername,
+  mqttPassword,
+  onUpdateMqttCredentials,
   onUpdateSettings,
   proxyConfiguredOnServer,
   proxyIsPrivateLan,
@@ -102,7 +108,7 @@ export function SettingsPage({
           Device Connection &amp; Communication Configuration
         </h2>
         <p className="mt-1 text-xs text-[#64748B] dark:text-slate-400">
-          Switch between the existing ESP32 HTTP REST WebServer (Port 80) and the optional MQTT Broker configuration.
+          Live cloud builds use MQTT over WSS. HTTP REST remains available in local development for LAN diagnostics.
         </p>
 
         <div className="mt-4 flex flex-wrap items-center gap-2">
@@ -115,13 +121,14 @@ export function SettingsPage({
             <button
               key={opt.id}
               type="button"
+              disabled={import.meta.env.PROD && opt.id === 'rest'}
               onClick={() => onUpdateSettings({ communicationProtocol: opt.id })}
               aria-pressed={settings.communicationProtocol === opt.id}
               className={`rounded-xl border px-4 py-2 text-xs font-semibold transition-all duration-150 whitespace-nowrap ${
                 settings.communicationProtocol === opt.id
                   ? 'border-[#3B82F6] bg-[#EFF6FF] text-[#172554] shadow-[0_4px_12px_rgba(59,130,246,0.12)] dark:border-blue-500 dark:bg-blue-950/50 dark:text-blue-200'
                   : 'border-slate-200/70 bg-white/75 text-[#64748B] hover:bg-white dark:border-slate-700 dark:bg-slate-800/75 dark:text-slate-300'
-              }`}
+              } ${import.meta.env.PROD && opt.id === 'rest' ? 'cursor-not-allowed opacity-50' : ''}`}
             >
               {opt.label}
             </button>
@@ -274,20 +281,41 @@ export function SettingsPage({
         {/* MQTT Settings */}
         <div className="mt-5 border-t border-slate-200/50 pt-4 dark:border-slate-800/70">
           <h3 className="text-xs font-semibold text-[#64748B] dark:text-slate-400">
-            MQTT Broker Settings (Optional — Current ESP32 Firmware Uses HTTP REST)
+            MQTT Broker Settings
           </h3>
-          <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-3">
+          <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-2">
             <label className="block text-xs">
               <span className="font-medium text-[#64748B] dark:text-slate-300">
-                Broker WebSocket URL (ws:// or wss://)
+                Broker secure WebSocket URL (wss://)
               </span>
               <input
                 type="text"
                 value={settings.mqttBrokerUrl}
                 onChange={(e) => onUpdateSettings({ mqttBrokerUrl: e.target.value })}
-                placeholder="Leave blank until MQTT broker is deployed"
+                placeholder="wss://<broker-provided-host>:<port>/<path>"
                 className="glass-input mt-1.5 w-full px-3 py-2 font-mono text-xs"
               />
+            </label>
+            <label className="block text-xs">
+              <span className="font-medium text-[#64748B] dark:text-slate-300">Dashboard MQTT username</span>
+              <input
+                type="text"
+                autoComplete="username"
+                value={mqttUsername}
+                onChange={(e) => onUpdateMqttCredentials(e.target.value, mqttPassword)}
+                className="glass-input mt-1.5 w-full px-3 py-2 font-mono text-xs"
+              />
+            </label>
+            <label className="block text-xs">
+              <span className="font-medium text-[#64748B] dark:text-slate-300">Dashboard MQTT password</span>
+              <input
+                type="password"
+                autoComplete="off"
+                value={mqttPassword}
+                onChange={(e) => onUpdateMqttCredentials(mqttUsername, e.target.value)}
+                className="glass-input mt-1.5 w-full px-3 py-2 font-mono text-xs"
+              />
+              <span className="mt-1 block text-[11px] text-[#64748B] dark:text-slate-400">Held in memory for this tab only; reload clears it.</span>
             </label>
             <label className="block text-xs">
               <span className="font-medium text-[#64748B] dark:text-slate-300">Topic Prefix</span>
@@ -319,18 +347,18 @@ export function SettingsPage({
               Energy Tariff &amp; Firmware Counters
             </h2>
             <p className="mt-1 text-xs text-[#64748B] dark:text-slate-400">
-              Configure the dashboard tariff independently of the ESP32 internal 1.5 EGP/kWh rate, or reset firmware counters.
+              Configure the dashboard tariff independently of the ESP32 internal 1.5 EGP/kWh rate. Energy reset uses local HTTP only; it is disabled in static production builds because MQTT reset is not implemented.
             </p>
           </div>
 
           <button
             type="button"
-            disabled={resetPending}
+            disabled={resetPending || import.meta.env.PROD}
             onClick={() => setConfirmResetEnergyOpen(true)}
             className="inline-flex items-center gap-1.5 rounded-xl border border-red-200/80 bg-red-50/80 px-3.5 py-2 text-xs font-semibold text-[#EF4444] transition-colors hover:bg-red-100/80 disabled:opacity-50 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300 whitespace-nowrap"
           >
             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Reset Firmware Energy Counters</span>
+            <span>{import.meta.env.PROD ? 'Energy Reset (Local HTTP Only)' : 'Reset Firmware Energy Counters'}</span>
           </button>
         </div>
 
@@ -447,7 +475,7 @@ export function SettingsPage({
             Data Retention &amp; Storage
           </h2>
           <p className="mt-1 text-xs text-[#64748B] dark:text-slate-400">
-            Currently storing {history.length} valid telemetry samples across browser and server storage.
+            Currently storing {history.length} valid telemetry samples in this browser only.
           </p>
           <div className="mt-4 flex flex-wrap items-end gap-3">
             <label className="block text-xs">
@@ -554,7 +582,7 @@ export function SettingsPage({
       <ConfirmDialog
         open={confirmClearHistoryOpen}
         title="Clear Stored Telemetry History?"
-        description="This will remove all locally collected and server-persisted time-series samples."
+        description="This will remove all telemetry samples stored in this browser."
         confirmLabel="Clear History"
         tone="danger"
         onConfirm={async () => {

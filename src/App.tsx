@@ -68,6 +68,8 @@ export default function App() {
                   requestedRelayState={energy.requestedRelayState}
                   lastRelayCommand={energy.lastRelayCommand}
                   onExecuteRelay={energy.executeRelayCommand}
+                  relayControlBlocked={energy.relayControlBlocked}
+                  relayControlBlockedReason={energy.relayControlBlockedReason}
                   onNavigate={setActivePage}
                 />
               )}
@@ -99,6 +101,8 @@ export default function App() {
                   lastRelayCommand={energy.lastRelayCommand}
                   relayHistory={energy.relayHistory}
                   onExecuteRelay={energy.executeRelayCommand}
+                  relayControlBlocked={energy.relayControlBlocked}
+                  relayControlBlockedReason={energy.relayControlBlockedReason}
                 />
               )}
 
@@ -143,6 +147,8 @@ export default function App() {
                   demoScenario={energy.demoScenario}
                   onSelectDemoScenario={energy.setDemoFaultScenario}
                   onExecuteRelay={energy.executeRelayCommand}
+                  relayControlBlocked={energy.relayControlBlocked}
+                  relayControlBlockedReason={energy.relayControlBlockedReason}
                 />
               )}
 
@@ -166,6 +172,9 @@ export default function App() {
                 <SettingsPage
                   mode={energy.mode}
                   settings={energy.settings}
+                  mqttUsername={energy.mqttUsername}
+                  mqttPassword={energy.mqttPassword}
+                  onUpdateMqttCredentials={energy.updateMqttCredentials}
                   onUpdateSettings={energy.updateSettings}
                   proxyConfiguredOnServer={energy.proxyConfiguredOnServer}
                   proxyIsPrivateLan={energy.proxyIsPrivateLan}

@@ -15,15 +15,13 @@ import {
   type ServerProxyCheckResult,
 } from '../services/esp32RestApi';
 import {
-  fetchServerPersistedState,
   loadLocalAlerts,
   loadLocalSettings,
   saveLocalAlerts,
   saveLocalSettings,
-  syncAlertsToServer,
-  syncSettingsToServer,
 } from '../services/historyService';
 import { Esp32MqttAdapter } from '../services/mqttAdapter';
+import { getRuntimeMqttCredentials, setRuntimeMqttCredentials } from '../services/runtimeConfig';
 import type { DashboardAlert } from '../types/alarms';
 import type { AppSettings } from '../types/configuration';
 import type {
@@ -38,12 +36,22 @@ import type {
   Esp32StatusResponse,
   TelemetrySample,
 } from '../types/telemetry';
-import { buildMqttTopics } from '../utils/telemetryLogic';
+import {
+  DEFAULT_MQTT_TOPIC_PREFIX,
+  DEFAULT_DEVICE_ID,
+  buildMqttTopics,
+  isPublicBrokerUrl,
+} from '../utils/telemetryLogic';
 import { useConnectionStatus } from './useConnectionStatus';
 import { useTelemetryHistory } from './useTelemetryHistory';
 
+const MQTT_TELEMETRY_STALE_MS = 30_000;
+
 export function useEsp32Status() {
-  const [settings, setSettings] = useState<AppSettings>(() => loadLocalSettings());
+  const [settings, setSettings] = useState<AppSettings>(() => {
+    const saved = loadLocalSettings();
+    return import.meta.env.PROD ? { ...saved, communicationProtocol: 'mqtt' } : saved;
+  });
   const [mode, setMode] = useState<OperatingMode>('demo');
   const [current, setCurrent] = useState<Esp32StatusResponse | null>(null);
   const [previous, setPrevious] = useState<Esp32StatusResponse | null>(null);
@@ -56,6 +64,11 @@ export function useEsp32Status() {
   const [proxyConfiguredOnServer, setProxyConfiguredOnServer] = useState(false);
   const [proxyIsPrivateLan, setProxyIsPrivateLan] = useState(false);
   const [proxyCheckResult, setProxyCheckResult] = useState<ServerProxyCheckResult | null>(null);
+  const [mqttUsername, setMqttUsername] = useState(() => getRuntimeMqttCredentials().username);
+  const [mqttPassword, setMqttPassword] = useState(() => getRuntimeMqttCredentials().password);
+  const [deviceOnline, setDeviceOnline] = useState<boolean | null>(null);
+  const [telemetryStale, setTelemetryStale] = useState(true);
+  const [lastMqttTelemetryAt, setLastMqttTelemetryAt] = useState<number | null>(null);
 
   const [mqttMeta, setMqttMeta] = useState<MqttConnectionMeta>({
     status: 'not_configured',
@@ -104,49 +117,6 @@ export function useEsp32Status() {
     }
   }, [settings.theme]);
 
-  // Hydrate alerts, settings, and server proxy capability
-  useEffect(() => {
-    let active = true;
-    fetch('/api/health')
-      .then((r) => (r.ok ? r.json() : null))
-      .then(
-        (
-          data: {
-            proxyConfigured?: boolean;
-            proxyIsPrivateLan?: boolean;
-          } | null
-        ) => {
-          if (!active || !data) return;
-          setProxyConfiguredOnServer(Boolean(data.proxyConfigured));
-          setProxyIsPrivateLan(Boolean(data.proxyIsPrivateLan));
-        }
-      )
-      .catch(() => {});
-
-    fetchServerPersistedState().then(({ alerts: serverAlerts, settings: serverSettings }) => {
-      if (!active) return;
-      if (serverAlerts && serverAlerts.length > 0 && alertsRef.current.length === 0) {
-        setAlerts(serverAlerts);
-        saveLocalAlerts(serverAlerts);
-      }
-      if (serverSettings) {
-        setSettings((prev) => {
-          const merged = {
-            ...prev,
-            ...serverSettings,
-            alarms: { ...prev.alarms, ...((serverSettings as Partial<AppSettings>).alarms ?? {}) },
-          };
-          saveLocalSettings(merged);
-          return merged;
-        });
-      }
-    });
-
-    return () => {
-      active = false;
-    };
-  }, []);
-
   // Track tab visibility to pause/reduce background polling
   useEffect(() => {
     const onVisibility = () => {
@@ -161,10 +131,12 @@ export function useEsp32Status() {
       const next: AppSettings = {
         ...prev,
         ...patch,
+        communicationProtocol: import.meta.env.PROD
+          ? 'mqtt'
+          : patch.communicationProtocol ?? prev.communicationProtocol,
         alarms: patch.alarms ? { ...prev.alarms, ...patch.alarms } : prev.alarms,
       };
       saveLocalSettings(next);
-      void syncSettingsToServer(next);
       return next;
     });
   }, []);
@@ -200,7 +172,6 @@ export function useEsp32Status() {
       if (newlyAdded.length > 0) {
         setAlerts(nextAlerts);
         saveLocalAlerts(nextAlerts);
-        void syncAlertsToServer(nextAlerts);
       }
     },
     [recordSample, settings.alarms]
@@ -211,6 +182,48 @@ export function useEsp32Status() {
     useSameOriginProxy: settings.useSameOriginProxy,
     timeoutMs: settings.connectionTimeoutMs,
   };
+
+  const effectiveMqttBrokerUrl =
+    settings.mqttBrokerUrl.trim();
+  const effectiveMqttTopicPrefix =
+    settings.mqttTopicPrefix.trim() || DEFAULT_MQTT_TOPIC_PREFIX;
+  const publicBrokerActive =
+    mode === 'live' &&
+    settings.communicationProtocol === 'mqtt' &&
+    isPublicBrokerUrl(effectiveMqttBrokerUrl);
+  const relayTransportAuthorized =
+    /^wss:\/\//i.test(effectiveMqttBrokerUrl) &&
+    mqttMeta.status === 'connected' &&
+    Boolean(mqttUsername.trim() && mqttPassword);
+  const relayControlBlocked =
+    publicBrokerActive ||
+    (mode === 'live' && settings.communicationProtocol === 'mqtt' && !relayTransportAuthorized);
+  const relayControlBlockedReason = publicBrokerActive
+    ? 'Relay control is disabled on broker.emqx.io, the shared development broker.'
+    : !relayTransportAuthorized
+      ? 'Relay control requires a secure WSS broker connection and accepted dashboard credentials.'
+      : null;
+
+  // Availability is only meaningful while the MQTT transport is re-established.
+  useEffect(() => {
+    setDeviceOnline(null);
+    setLastMqttTelemetryAt(null);
+    setTelemetryStale(mode === 'live' && settings.communicationProtocol === 'mqtt');
+  }, [mode, settings.communicationProtocol]);
+
+  useEffect(() => {
+    if (mode !== 'live' || settings.communicationProtocol !== 'mqtt') {
+      setTelemetryStale(false);
+      return;
+    }
+    if (lastMqttTelemetryAt === null) {
+      setTelemetryStale(true);
+      return;
+    }
+    const remaining = Math.max(0, lastMqttTelemetryAt + MQTT_TELEMETRY_STALE_MS - Date.now());
+    const timer = setTimeout(() => setTelemetryStale(true), remaining);
+    return () => clearTimeout(timer);
+  }, [mode, settings.communicationProtocol, lastMqttTelemetryAt]);
 
   // Poll loop for DEMO MODE and LIVE REST MODE
   useEffect(() => {
@@ -314,29 +327,36 @@ export function useEsp32Status() {
     ingestMeasurement,
   ]);
 
-  // MQTT Adapter lifecycle (active in LIVE MODE when protocol === 'mqtt', or when broker URL configured)
+  // MQTT Adapter lifecycle (active in LIVE MODE when protocol === 'mqtt')
   useEffect(() => {
     if (!mqttAdapterRef.current) {
       mqttAdapterRef.current = new Esp32MqttAdapter();
     }
     const adapter = mqttAdapterRef.current;
-    const topics = buildMqttTopics(settings.mqttTopicPrefix);
+    const topics = buildMqttTopics(effectiveMqttTopicPrefix);
+    const subscribedTopics = [
+      topics.telemetry,
+      topics.relayState,
+      topics.commandAck,
+      topics.status,
+      topics.events,
+    ];
 
     if (mode !== 'live' || settings.communicationProtocol !== 'mqtt') {
       adapter.disconnect();
       setMqttMeta({
-        status: settings.mqttBrokerUrl.trim() ? 'disconnected' : 'not_configured',
-        brokerUrl: settings.mqttBrokerUrl,
+        status: effectiveMqttBrokerUrl ? 'disconnected' : 'not_configured',
+        brokerUrl: effectiveMqttBrokerUrl,
         lastMessageAt: null,
         reconnectAttempts: 0,
         error: null,
-        subscribedTopics: [topics.telemetry, topics.relayState],
+        subscribedTopics,
         publishedCommands: 0,
       });
       return;
     }
 
-    if (!settings.mqttBrokerUrl.trim()) {
+    if (!effectiveMqttBrokerUrl) {
       adapter.disconnect();
       setMqttMeta({
         status: 'not_configured',
@@ -346,10 +366,11 @@ export function useEsp32Status() {
         error: {
           kind: 'not_configured',
           message: 'MQTT Broker WebSocket URL is not configured.',
-          remediation: 'Enter a ws:// or wss:// MQTT broker URL in Settings -> Device Connection.',
+          remediation:
+            'Enter the broker-provided secure WebSocket URL (wss://) in Settings -> Device Connection.',
           timestamp: Date.now(),
         },
-        subscribedTopics: [topics.telemetry, topics.relayState],
+        subscribedTopics,
         publishedCommands: 0,
       });
       return;
@@ -357,9 +378,12 @@ export function useEsp32Status() {
 
     adapter.connect(
       {
-        brokerUrl: settings.mqttBrokerUrl,
+        brokerUrl: effectiveMqttBrokerUrl,
         clientId: settings.mqttClientId,
-        topicPrefix: settings.mqttTopicPrefix,
+        topicPrefix: effectiveMqttTopicPrefix,
+        deviceId: DEFAULT_DEVICE_ID,
+        username: mqttUsername,
+        password: mqttPassword,
         autoReconnect: settings.mqttAutoReconnect,
         reconnectPeriodMs: settings.mqttReconnectPeriodMs,
       },
@@ -368,21 +392,45 @@ export function useEsp32Status() {
           setMqttMeta((prev) => ({
             ...prev,
             status,
-            brokerUrl: settings.mqttBrokerUrl,
+            brokerUrl: effectiveMqttBrokerUrl,
             error,
-            subscribedTopics: [topics.telemetry, topics.relayState],
+            subscribedTopics,
           }));
-          if (status === 'disconnected' || status === 'error') {
-            setCurrent(null);
-          }
+          if (status !== 'connected') setDeviceOnline(null);
+          // Keep the last valid values and timestamp visible while offline.
+          // The connection summary marks telemetry stale; it is never zeroed.
         },
         onTelemetry: (status, receivedAt) => {
           setMqttMeta((prev) => ({ ...prev, lastMessageAt: receivedAt, error: null }));
+          setDeviceOnline(true);
+          setTelemetryStale(false);
+          setLastMqttTelemetryAt(receivedAt);
           ingestMeasurement(status, 'live_mqtt', receivedAt);
         },
         onRelayStateFeedback: (relay, receivedAt) => {
           setMqttMeta((prev) => ({ ...prev, lastMessageAt: receivedAt }));
           setCurrent((prev) => (prev ? { ...prev, relay } : prev));
+        },
+        onAvailability: (online, receivedAt) => {
+          setDeviceOnline(online);
+          if (online) {
+            setMqttMeta((prev) => ({ ...prev, lastMessageAt: receivedAt }));
+          }
+        },
+        onCommandAck: (ack, receivedAt) => {
+          setMqttMeta((prev) => ({
+            ...prev,
+            lastMessageAt: receivedAt,
+            error: ack.accepted
+              ? prev.error
+              : {
+                  kind: 'unconfirmed',
+                  message: `Firmware rejected relay ${ack.command ?? 'command'}${
+                    ack.reason ? `: ${ack.reason}` : '.'
+                  }`,
+                  timestamp: receivedAt,
+                },
+          }));
         },
         onReconnectAttempt: () => {
           setMqttMeta((prev) => ({ ...prev, reconnectAttempts: prev.reconnectAttempts + 1 }));
@@ -396,11 +444,13 @@ export function useEsp32Status() {
   }, [
     mode,
     settings.communicationProtocol,
-    settings.mqttBrokerUrl,
+    effectiveMqttBrokerUrl,
+    effectiveMqttTopicPrefix,
     settings.mqttClientId,
-    settings.mqttTopicPrefix,
     settings.mqttAutoReconnect,
     settings.mqttReconnectPeriodMs,
+    mqttUsername,
+    mqttPassword,
     ingestMeasurement,
   ]);
 
@@ -463,6 +513,41 @@ export function useEsp32Status() {
 
   const executeRelayCommand = useCallback(
     async (targetState: boolean): Promise<RelayCommandRecord> => {
+      // MQTT relay commands require TLS and a broker-accepted dashboard identity.
+      if (mode === 'live' && settings.communicationProtocol === 'mqtt' && relayControlBlocked) {
+        const blockedAt = Date.now();
+        const blocked: RelayCommandRecord = {
+          id: `cmd-${blockedAt}`,
+          requestedState: targetState,
+          protocol: 'mqtt',
+          status: 'failed',
+          requestedAt: blockedAt,
+          error: relayControlBlockedReason ?? 'Dashboard MQTT authorization is not confirmed.',
+        };
+        setLastRelayCommand(blocked);
+        setRelayHistory((history) => [blocked, ...history].slice(0, 25));
+        return blocked;
+      }
+      if (
+        mode === 'live' &&
+        settings.communicationProtocol === 'mqtt' &&
+        isPublicBrokerUrl(effectiveMqttBrokerUrl)
+      ) {
+        const blockedAt = Date.now();
+        const blocked: RelayCommandRecord = {
+          id: `cmd-${blockedAt}`,
+          requestedState: targetState,
+          protocol: 'mqtt',
+          status: 'failed',
+          requestedAt: blockedAt,
+          error:
+            'Relay commands are disabled while the dashboard is configured for a public MQTT broker. Use a private broker with ACLs, or HTTP REST on a trusted LAN.',
+        };
+        setLastRelayCommand(blocked);
+        setRelayHistory((h) => [blocked, ...h].slice(0, 25));
+        return blocked;
+      }
+
       const cmdId = `cmd-${Date.now()}`;
       const protocol = mode === 'demo' ? 'demo' : settings.communicationProtocol;
       const pendingRecord: RelayCommandRecord = {
@@ -557,7 +642,7 @@ export function useEsp32Status() {
       setRelayHistory((h) => [record, ...h].slice(0, 25));
       return record;
     },
-    [mode, settings.communicationProtocol, settings.pollingIntervalMs, settings.connectionTimeoutMs, restConfig, ingestMeasurement]
+    [mode, settings.communicationProtocol, settings.pollingIntervalMs, settings.connectionTimeoutMs, restConfig, ingestMeasurement, effectiveMqttBrokerUrl, relayControlBlocked, relayControlBlockedReason]
   );
 
   const executeResetEnergy = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
@@ -583,16 +668,11 @@ export function useEsp32Status() {
       }
 
       if (settings.communicationProtocol === 'mqtt') {
-        const sent = mqttAdapterRef.current?.publishResetEnergy();
-        return sent
-          ? {
-              ok: true,
-              message: 'Published energy reset command to MQTT topic.',
-            }
-          : {
-              ok: false,
-              message: 'MQTT broker is not connected.',
-            };
+        return {
+          ok: false,
+          message:
+            'The ESP32 firmware exposes energy-counter reset only over HTTP REST (POST /reset-energy); there is no MQTT reset topic. Switch the dashboard to HTTP REST mode to reset firmware counters.',
+        };
       }
 
       const res = await resetEsp32Energy(restConfig);
@@ -630,7 +710,6 @@ export function useEsp32Status() {
         a.id === alertId ? { ...a, acknowledged: true, acknowledgedAt: Date.now() } : a
       );
       saveLocalAlerts(next);
-      void syncAlertsToServer(next);
       return next;
     });
   }, []);
@@ -642,7 +721,6 @@ export function useEsp32Status() {
         a.acknowledged ? a : { ...a, acknowledged: true, acknowledgedAt: now }
       );
       saveLocalAlerts(next);
-      void syncAlertsToServer(next);
       return next;
     });
   }, []);
@@ -650,7 +728,6 @@ export function useEsp32Status() {
   const clearAlerts = useCallback(() => {
     setAlerts([]);
     saveLocalAlerts([]);
-    void syncAlertsToServer([]);
   }, []);
 
   const checkServerProxyReachability = useCallback(async () => {
@@ -668,11 +745,20 @@ export function useEsp32Status() {
     restError,
     mqttMeta,
     currentTelemetry: current,
+    deviceOnline,
+    telemetryStale,
   });
 
   return {
     settings,
     updateSettings,
+    mqttUsername,
+    mqttPassword,
+    updateMqttCredentials: (username: string, password: string) => {
+      setMqttUsername(username);
+      setMqttPassword(password);
+      setRuntimeMqttCredentials(username, password);
+    },
     mode,
     switchMode,
     current,
@@ -689,6 +775,10 @@ export function useEsp32Status() {
     proxyCheckResult,
     checkServerProxyReachability,
     mqttMeta,
+    effectiveMqttBrokerUrl,
+    effectiveMqttTopicPrefix,
+    relayControlBlocked,
+    relayControlBlockedReason,
     connectionSummary,
     demoScenario: demoState.scenario,
     setDemoFaultScenario,

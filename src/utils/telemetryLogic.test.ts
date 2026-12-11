@@ -7,8 +7,12 @@ import {
   calculateEstimatedCosts,
   evaluateDashboardThresholds,
   formatMetric,
+  parseEsp32Availability,
+  parseEsp32CommandAck,
+  parseEsp32RelayState,
   inferLoadActivity,
   isPrivateOrLocalHostname,
+  isPublicBrokerUrl,
   parseEsp32RelayResponse,
   parseEsp32ResetEnergyResponse,
   parseEsp32Status,
@@ -40,6 +44,8 @@ test('parseEsp32Status validates exact firmware contract and rejects malformed o
   assert.equal(parseEsp32Status({ ...validStatus, voltage: '220.5' }), null);
   assert.equal(parseEsp32Status({ ...validStatus, linked: 'true' }), null);
   assert.equal(parseEsp32Status({ ...validStatus, power: Number.NaN }), null);
+  assert.equal(parseEsp32Status({ ...validStatus, message_type: 'status' }), null);
+  assert.equal(parseEsp32Status({ ...validStatus, device_id: 'another-device' }), null);
 });
 
 test('parseEsp32RelayResponse and parseEsp32ResetEnergyResponse validate contracts', () => {
@@ -47,6 +53,32 @@ test('parseEsp32RelayResponse and parseEsp32ResetEnergyResponse validate contrac
   assert.equal(parseEsp32RelayResponse({ relay: 'on' }), null);
   assert.deepEqual(parseEsp32ResetEnergyResponse({ status: 'ok' }), { status: 'ok' });
   assert.equal(parseEsp32ResetEnergyResponse({}), null);
+});
+
+test('MQTT parsers handle firmware relay, availability, acknowledgments, and invalid payloads', () => {
+  assert.equal(parseEsp32RelayState({ relay_state: 'ON', state_source: 'firmware_output' }), true);
+  assert.equal(parseEsp32RelayState({ relay_state: 'OFF' }), false);
+  assert.equal(parseEsp32RelayState({ relay_state: 'unknown' }), null);
+  assert.equal(parseEsp32RelayState('{bad json'), null);
+
+  assert.deepEqual(parseEsp32Availability({ status: 'online' })?.status, 'online');
+  assert.deepEqual(parseEsp32Availability({ status: 'offline' })?.status, 'offline');
+  assert.equal(parseEsp32Availability({ status: 'connected' }), null);
+  assert.equal(parseEsp32Availability({ device_id: 'other', status: 'online' }), null);
+
+  const ack = parseEsp32CommandAck({
+    accepted: false,
+    command: 'ON',
+    command_id: 'cmd-test',
+    relay_state: 'OFF',
+    state_source: 'firmware_output',
+    reason: 'Relay polarity not verified; remote ON blocked',
+    timestamp_ms: 42,
+  });
+  assert.equal(ack?.accepted, false);
+  assert.equal(ack?.relay_state, false);
+  assert.equal(ack?.command_id, 'cmd-test');
+  assert.equal(parseEsp32CommandAck({ accepted: 'false' }), null);
 });
 
 test('formatMetric respects exact decimal precisions and returns N/A on invalid', () => {
@@ -167,10 +199,14 @@ test('summarizeTelemetrySamples, buildCsvReport, and buildMqttTopics produce val
   assert.match(csv, /dashboard_reception_iso/);
   assert.match(csv, /220\.50/);
 
-  const topics = buildMqttTopics('/smartsystems/esp32/');
-  assert.equal(topics.telemetry, 'smartsystems/esp32/telemetry');
-  assert.equal(topics.relayCommand, 'smartsystems/esp32/relay/set');
-  assert.equal(topics.relayState, 'smartsystems/esp32/relay/state');
+  const topics = buildMqttTopics('/uge/smart-energy/esp32-hlw8110-185e64/');
+  assert.equal(topics.deviceId, 'esp32-hlw8110-185e64');
+  assert.equal(topics.telemetry, 'uge/smart-energy/esp32-hlw8110-185e64/telemetry');
+  assert.equal(topics.status, 'uge/smart-energy/esp32-hlw8110-185e64/status');
+  assert.equal(topics.command, 'uge/smart-energy/esp32-hlw8110-185e64/command');
+  assert.equal(topics.commandAck, 'uge/smart-energy/esp32-hlw8110-185e64/command/ack');
+  assert.equal(topics.events, 'uge/smart-energy/esp32-hlw8110-185e64/events');
+  assert.equal(topics.relayState, 'uge/smart-energy/esp32-hlw8110-185e64/relay/state');
 });
 
 test('isPrivateOrLocalHostname and validateProxyTargetUrl detect private LAN and invalid targets', () => {
@@ -187,5 +223,10 @@ test('isPrivateOrLocalHostname and validateProxyTargetUrl detect private LAN and
   const lan = validateProxyTargetUrl('http://192.168.1.100');
   assert.ok(lan.url);
   assert.equal(lan.isPrivateLan, true);
+});
+
+test('isPublicBrokerUrl blocks the shared development broker, not authenticated cloud brokers', () => {
+  assert.equal(isPublicBrokerUrl('wss://broker.emqx.io:8084/mqtt'), true);
+  assert.equal(isPublicBrokerUrl('wss://deployment.example.net/mqtt'), false);
 });
 
